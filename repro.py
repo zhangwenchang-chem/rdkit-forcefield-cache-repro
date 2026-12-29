@@ -1,19 +1,15 @@
-"""Minimal standalone reproduction of stale dp_distMat caching in RDKit ForceField.
-
-Demonstrates that in both MMFF94/MMFF94s and UFF:
-1. Calling ff.CalcEnergy(B) populates ForceField::dp_distMat with distances from B
-   without invalidating dp_distMat on return; a subsequent no-arg ff.CalcEnergy()
-   (or ff.CalcGrad()) evaluates stored coordinates A mixed with cached distances B.
-2. ForceField::calcGrad(double *pos, double *grad) does not set
-   df_distMatNeedsReset = true even on entry, so calling ff.CalcGrad(B) after
-   ff.CalcEnergy() evaluates gradients at B mixed with cached distances from A!
-"""
+"""Standalone reproducer for rdkit/rdkit#10085. Each call pair uses a fresh field."""
+import math
 import platform
+
 from rdkit import Chem, rdBase
 from rdkit.Chem import AllChem
 
+A = ((0.0, 0.0, 0.0), (0.96, 0.0, 0.0), (-0.24, 0.93, 0.0))
+B = ((0.0, 0.0, 0.0), (0.97, 0.0, 0.0), (-0.24, 0.93, 0.0))
 
-def make_water_ff(coords, variant="MMFF94"):
+
+def make_water_ff(coords, variant):
     mol = Chem.AddHs(Chem.MolFromSmiles("O"))
     conf = Chem.Conformer(3)
     for i, pt in enumerate(coords):
@@ -28,53 +24,68 @@ def make_water_ff(coords, variant="MMFF94"):
     return mol, ff
 
 
-def main():
-    pts_a = [(0.0, 0.0, 0.0), (0.96, 0.0, 0.0), (-0.24, 0.93, 0.0)]
-    pts_b = [(0.0, 0.0, 0.0), (0.97, 0.0, 0.0), (-0.24, 0.93, 0.0)]
+def compare_gradients(actual, expected):
+    if not (len(actual) == len(expected) == 9):
+        raise ValueError("Expected nine Cartesian components")
+    if not all(map(math.isfinite, tuple(actual) + tuple(expected))):
+        raise ValueError("A gradient contains a non-finite component")
+    return max(abs(x - y) for x, y in zip(actual, expected))
 
+
+def check_positions(mol, ff, expected):
+    if list(ff.Positions()) != expected:
+        raise AssertionError("Stored ForceField coordinates changed")
+    if mol.GetConformer().GetPositions().ravel().tolist() != expected:
+        raise AssertionError("Stored conformer coordinates changed")
+
+
+def main():
     print(f"Python {platform.python_version()} | RDKit {rdBase.rdkitVersion} | {platform.platform()}")
     print("-" * 88)
-
     for variant in ("MMFF94", "MMFF94s", "UFF"):
-        mol_a, ff_a = make_water_ff(pts_a, variant)
-        _, ff_b_ref = make_water_ff(pts_b, variant)
+        # Keep each parent molecule alive while the field is in use.
+        mol_a, ref_a = make_water_ff(A, variant)
+        mol_b, ref_b = make_water_ff(B, variant)
+        pos_a = list(ref_a.Positions())
+        pos_b = list(ref_b.Positions())
+        e_a, g_a = ref_a.CalcEnergy(), ref_a.CalcGrad()
+        e_b, g_b = ref_b.CalcEnergy(), ref_b.CalcGrad()
 
-        pos_a = list(ff_a.Positions())
-        pos_b = list(ff_b_ref.Positions())
+        m1, f1 = make_water_ff(A, variant)
+        baseline = f1.CalcEnergy()
+        measured_b = f1.CalcGrad(pos_b)
+        err_b = compare_gradients(measured_b, g_b)
 
-        e_a_true = ff_a.CalcEnergy()
-        g_a_true = list(ff_a.CalcGrad())
-        e_b_true = ff_b_ref.CalcEnergy()
-        g_b_true = list(ff_b_ref.CalcGrad())
+        m2, f2 = make_water_ff(A, variant)
+        explicit_b = f2.CalcEnergy(pos_b)
+        measured_a = f2.CalcEnergy()
 
-        # Case 1: ff_a already cached dp_distMat at A via e_a_true above.
-        # Now call ff_a.CalcGrad(pos_b) directly without CalcEnergy(pos_b) first:
-        g_b_stale_from_a = list(ff_a.CalcGrad(pos_b))
-        max_grad_err_b = max(abs(x - y) for x, y in zip(g_b_true, g_b_stale_from_a))
+        # No intervening CalcEnergy() here. It could mask a gradient regression.
+        m3, f3 = make_water_ff(A, variant)
+        f3.CalcEnergy(pos_b)
+        grad_a = f3.CalcGrad()
+        err_a = compare_gradients(grad_a, g_a)
 
-        # Case 2: Call ff_a.CalcEnergy(pos_b), then no-arg ff_a.CalcEnergy() and ff_a.CalcGrad():
-        e_b_on_ffa = ff_a.CalcEnergy(pos_b)
-        e_a_stale_from_b = ff_a.CalcEnergy()
-        g_a_stale_from_b = list(ff_a.CalcGrad())
-        energy_err_a = e_a_stale_from_b - e_a_true
-        max_grad_err_a = max(abs(x - y) for x, y in zip(g_a_true, g_a_stale_from_b))
+        for mol, ff in ((mol_a, ref_a), (m1, f1), (m2, f2), (m3, f3)):
+            check_positions(mol, ff, pos_a)
+        check_positions(mol_b, ref_b, pos_b)
+        recovered = f2.CalcEnergy(pos_a)
+        again = f2.CalcEnergy()
+        f3.Initialize()
+        if compare_gradients(f3.CalcGrad(), g_a) > 1e-8:
+            raise AssertionError("Reinitialized gradient disagrees with the reference")
+        if not math.isfinite(measured_a):
+            raise ValueError("Energy is non-finite")
+        for value, ref in ((baseline, e_a), (explicit_b, e_b), (recovered, e_a), (again, e_a)):
+            if not math.isclose(value, ref, abs_tol=1e-10, rel_tol=0):
+                raise AssertionError("A control calculation disagrees with the reference")
 
-        # Stored coordinates in mol_a and ff_a never moved from A:
-        assert list(ff_a.Positions()) == pos_a
-        assert mol_a.GetConformer().GetPositions().ravel().tolist() == pos_a
-
-        # Passing pos_a explicitly (or calling ff_a.Initialize()) restores A's distance cache:
-        e_a_restored = ff_a.CalcEnergy(pos_a)
-        e_a_noarg_after = ff_a.CalcEnergy()
-        assert abs(e_a_restored - e_a_true) < 1e-12
-        assert abs(e_a_noarg_after - e_a_true) < 1e-12
-        assert abs(e_b_on_ffa - e_b_true) < 1e-12
-
+        # Keep the output format of the original example. "True" means the fresh-field reference.
         print(f"[{variant}]")
-        print(f"  True E(A) = {e_a_true:.12f} | True E(B) = {e_b_true:.12f} kcal/mol")
-        print(f"  Case 1 — CalcGrad(B) right after CalcEnergy(): max |grad error| = {max_grad_err_b:.12e} kcal/(mol*A)")
-        print(f"  Case 2 — no-arg CalcEnergy() after CalcEnergy(B): {e_a_stale_from_b:.12f} (error = {energy_err_a:+.12e} kcal/mol)")
-        print(f"  Case 2 — no-arg CalcGrad()   after CalcEnergy(B): max |grad error| = {max_grad_err_a:.12e} kcal/(mol*A)")
+        print(f"  True E(A) = {e_a:.12f} | True E(B) = {e_b:.12f} kcal/mol")
+        print(f"  Case 1 — CalcGrad(B) right after CalcEnergy(): max |grad error| = {err_b:.12e} kcal/(mol*A)")
+        print(f"  Case 2 — no-arg CalcEnergy() after CalcEnergy(B): {measured_a:.12f} (error = {measured_a-e_a:+.12e} kcal/mol)")
+        print(f"  Case 2 — no-arg CalcGrad()   after CalcEnergy(B): max |grad error| = {err_a:.12e} kcal/(mol*A)")
         print()
 
 
