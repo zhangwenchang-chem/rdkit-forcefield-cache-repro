@@ -1,0 +1,20 @@
+Python 3.12.10 | RDKit 2026.09.3 | Windows-11-10.0.26300-SP0
+----------------------------------------------------------------------------------------
+[MMFF94]
+  True E(A) = 0.087687781025 | True E(B) = 0.044080668502 kcal/mol
+  Case 1 — CalcGrad(B) right after CalcEnergy(): max |grad error| = 1.164535173009e+01 kcal/(mol*A)
+  Case 2 — no-arg CalcEnergy() after CalcEnergy(B): 0.042864908529 (error = -4.482287249609e-02 kcal/mol)
+  Case 2 — no-arg CalcGrad()   after CalcEnergy(B): max |grad error| = 1.152586835621e+01 kcal/(mol*A)
+
+[MMFF94s]
+  True E(A) = 0.087687781025 | True E(B) = 0.044080668502 kcal/mol
+  Case 1 — CalcGrad(B) right after CalcEnergy(): max |grad error| = 1.164535173009e+01 kcal/(mol*A)
+  Case 2 — no-arg CalcEnergy() after CalcEnergy(B): 0.042864908529 (error = -4.482287249609e-02 kcal/mol)
+  Case 2 — no-arg CalcGrad()   after CalcEnergy(B): max |grad error| = 1.152586835621e+01 kcal/(mol*A)
+
+[UFF]
+  True E(A) = 1.009418586569 | True E(B) = 0.726573923367 kcal/mol
+  Case 1 — CalcGrad(B) right after CalcEnergy(): max |grad error| = 1.188342124001e+01 kcal/(mol*A)
+  Case 2 — no-arg CalcEnergy() after CalcEnergy(B): 0.727222752092 (error = -2.821958344773e-01 kcal/mol)
+  Case 2 — no-arg CalcGrad()   after CalcEnergy(B): max |grad error| = 1.175066493385e+01 kcal/(mol*A)
+
